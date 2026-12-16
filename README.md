@@ -14,6 +14,8 @@ Upload a classic Ethernet PCAP to inspect packet metadata, directional flows, pr
 - Directional flow table and protocol category breakdown.
 - Capture-local unsupervised flow anomaly detection with IsolationForest and clearly labeled heuristic threat indicators.
 - Security & AI dashboard with risk assessment, cleartext/port scan/high-volume alerts, and anomalous flow details.
+- Offline IPv4 enrichment for local ranges and selected public DNS, cloud, and CDN networks.
+- Executive audit report endpoint with JSON download and print-to-PDF export.
 - Same-origin static frontend, API, and analyzer in one service.
 
 ## Screenshots
@@ -39,6 +41,12 @@ Structured Analysis Results
 FastAPI serves the static UI and invokes the analyzer with a unique temporary capture path. The existing CLI engine and its blocking behavior are separate from this read-only web adapter.
 
 After packet parsing, FastAPI derives directional flow counts, byte totals, and durations from the returned packet records. `backend/app/ml.py` extracts six numeric features and fits a capture-local scikit-learn IsolationForest when at least four flows are available. Smaller captures receive baseline heuristic scoring with a response note. Rule-based port scan, high-volume, cleartext, and legacy-port indicators are explicitly heuristic and do not establish malicious intent. Scores are normalized against the current capture; they are not calibrated probabilities.
+
+`backend/app/geoip.py` performs offline IPv4 classification for RFC1918, loopback, link-local, and multicast addresses and tags a small embedded list of well-known Google DNS, Cloudflare, AWS, Twitter/X, Akamai, and Fastly networks. Unknown public addresses use a `Public WAN` fallback. This is subnet/organization tagging, not country-level geolocation or a live reputation feed. Enriched endpoint metadata is included in packet, flow, summary, and security responses.
+
+`backend/app/dns_inspector.py` reads the existing packet records' DNS application label, port 53 metadata, and extracted `host` query name. It groups queries by domain, calculates Shannon entropy on the core domain label, and reports DGA candidates, selected suspicious TLDs, and known dynamic DNS provider suffixes. These transparent heuristics support review and are not a reputation verdict; query type defaults to `A` when the parser does not expose it.
+
+`backend/app/ai_copilot.py` builds bounded structured telemetry from the stored analysis and can use Google Gemini, Groq, or OpenAI when a provider key is configured. Without a key, or when a provider request fails, it returns a deterministic offline incident narrative and capture-grounded answers. The Copilot never sends raw PCAP bytes; cloud requests include only summary statistics, protocol counts, selected endpoint metadata, flow anomalies, security indicators, and DNS findings. Set one or more of `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENAI_API_KEY` in the backend process environment to enable cloud providers; `provider: "auto"` selects the first configured provider (Gemini, then Groq, then OpenAI), and `provider: "offline"` forces local analysis.
 
 ## Tech Stack
 
@@ -101,6 +109,12 @@ Set `DPI_ANALYZER` to the platform-specific executable path for the real C++ int
 | GET | `/api/analyses/{id}` | Summary, flows, and chart data |
 | GET | `/api/analyses/{id}/packets` | Paginated packet rows and filters |
 | GET | `/api/analyses/{id}/security` | Capture risk score, anomalous flows, heuristic threat indicators, and model metadata |
+| GET | `/api/analyses/{id}/dns` | DNS query events, grouped domains, entropy scores, and heuristic domain threat signals |
+| POST | `/api/analyses/{id}/ai/summary` | Structured-telemetry SOC incident report; optional JSON body selects `auto`, `offline`, `gemini`, `groq`, or `openai` |
+| POST | `/api/analyses/{id}/ai/chat` | Capture-grounded natural-language Q&amp;A; JSON body requires `question`, optional `provider` |
+| GET | `/api/analyses/{id}/summary` | Summary charts with offline-enriched top source and destination IPs |
+| GET | `/api/analyses/{id}/flows` | Flow rows with source and destination enrichment metadata |
+| GET | `/api/analyses/{id}/report` | Executive audit bundle with risk assessment, findings, endpoints, and recommendations |
 | GET | `/analysis/{id}` | Analysis dashboard deep link |
 
 Interactive API documentation is available at `/docs`.
@@ -123,6 +137,8 @@ test_dpi.pcap      Sample capture used for integration verification
 - VLAN-tagged traffic and non-Ethernet link types are not supported by the current parser.
 - Results are held in process memory and expire on restart or cache eviction.
 - IsolationForest scores are relative to one capture, and heuristic indicators can produce false positives; this layer is triage support rather than a calibrated threat classifier.
+- Offline IP organization tags cover selected networks only and do not provide authoritative country geolocation, current ASN ownership, or threat reputation.
+- PDF export uses the browser's print dialog; choose “Save as PDF” in the browser to create a PDF file.
 
 ## Security Considerations
 

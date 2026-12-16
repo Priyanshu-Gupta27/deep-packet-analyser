@@ -5,11 +5,16 @@ import os
 import subprocess
 import tempfile
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from app.ml import analyze_security
+from app.geoip import enrich_ip
+from app.dns_inspector import analyze_dns
+from app.ai_copilot import generate_summary, answer_question
 
 app = FastAPI(title="Deep Packet Analyzer API", version="1.0.0")
 MAX_UPLOAD = int(os.getenv("MAX_UPLOAD_SIZE", os.getenv("MAX_UPLOAD_BYTES", str(200 * 1024 * 1024))))
@@ -18,6 +23,15 @@ ANALYZER_TIMEOUT = float(os.getenv("ANALYZER_TIMEOUT", "180"))
 ANALYSES: dict[str, dict] = {}
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "frontend"
+
+
+class CopilotSummaryRequest(BaseModel):
+    provider: str = "auto"
+
+
+class CopilotChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    provider: str = "auto"
 
 
 @app.get("/api/health")
@@ -103,7 +117,21 @@ def _summarize(name, packets):
     timeline = defaultdict(lambda: {"packets": 0, "bytes": 0})
     for p in packets:
         t = int(p["timestamp"] - first); timeline[t]["packets"] += 1; timeline[t]["bytes"] += p["length"]
-    return {"summary": summary, "packets": packets, "flows": sorted(flow_map.values(), key=lambda x:x["packets"], reverse=True), "charts": {"protocols": [{"name":k,"value":v} for k,v in apps.most_common()], "sources": [{"name":k or "(unavailable)","value":v} for k,v in srcs.most_common(8)], "destinations": [{"name":k or "(unavailable)","value":v} for k,v in dsts.most_common(8)], "ports": [{"name":k,"value":v} for k,v in ports.most_common(8)], "timeline": [{"second":k,"packets":v["packets"],"bytes":v["bytes"]} for k,v in sorted(timeline.items())]}}
+    source_rows = [_enrich_endpoint(k, v) for k, v in srcs.most_common(8)]
+    destination_rows = [_enrich_endpoint(k, v) for k, v in dsts.most_common(8)]
+    return {"summary": summary, "packets": packets, "flows": sorted(flow_map.values(), key=lambda x:x["packets"], reverse=True), "charts": {"protocols": [{"name":k,"value":v} for k,v in apps.most_common()], "sources": source_rows, "destinations": destination_rows, "ports": [{"name":k,"value":v} for k,v in ports.most_common(8)], "timeline": [{"second":k,"packets":v["packets"],"bytes":v["bytes"]} for k,v in sorted(timeline.items())]}}
+
+
+def _enrich_endpoint(ip, value=None):
+    return {"name": ip or "(unavailable)", "value": value or 0, **enrich_ip(ip)}
+
+
+def _enrich_packet(packet):
+    return {**packet, "src_geo": enrich_ip(packet.get("src_ip")), "dst_geo": enrich_ip(packet.get("dst_ip"))}
+
+
+def _enrich_flow(flow):
+    return {**flow, "src_geo": enrich_ip(flow.get("src_ip")), "dst_geo": enrich_ip(flow.get("dst_ip"))}
 
 
 def _get(analysis_id):
@@ -111,19 +139,49 @@ def _get(analysis_id):
     return ANALYSES[analysis_id]
 
 
-@app.get("/api/analyses/{analysis_id}")
-def analysis(analysis_id: str):
+@app.get("/api/analyses/{analysis_id}/summary")
+def enriched_summary(analysis_id: str):
     item = _get(analysis_id)
-    return {k:v for k,v in item.items() if k != "packets"}
+    observed = {}
+    for packet in item.get("packets", []):
+        for ip in (packet.get("src_ip"), packet.get("dst_ip")):
+            geo = enrich_ip(ip)
+            if geo["category"] == "Public / Internet":
+                observed[geo["ip"]] = geo
+    return {"summary": item["summary"], "charts": item["charts"], "geo_distribution": list(observed.values())}
+
+
+@app.get("/api/analyses/{analysis_id}/flows")
+def enriched_flows(analysis_id: str):
+    return {"items": [_enrich_flow(flow) for flow in _get(analysis_id).get("flows", [])]}
 
 
 @app.get("/api/analyses/{analysis_id}/security")
 def security_analysis(analysis_id: str):
     item = _get(analysis_id)
     try:
-        return analyze_security(item.get("flows", []))
+        result = analyze_security(item.get("flows", []))
+        public_ips = {}
+        for flow in item.get("flows", []):
+            for endpoint in (flow.get("src_ip"), flow.get("dst_ip")):
+                geo = enrich_ip(endpoint)
+                if not geo["is_private"] and geo["category"] == "Public / Internet":
+                    public_ips[geo["ip"]] = geo
+        result["geo_distribution"] = list(public_ips.values())
+        dns = analyze_dns(item.get("packets", []))
+        result["dns_threats"] = {key: dns[key] for key in ("total_dns_queries", "unique_domains_count", "dga_candidates_count", "suspicious_tld_count")}
+        return result
     except (ValueError, TypeError, FloatingPointError):
         raise HTTPException(500, "Security analysis could not be computed for this capture.")
+
+
+@app.get("/api/analyses/{analysis_id}/dns")
+def dns_analysis(analysis_id: str):
+    item = _get(analysis_id)
+    try:
+        return analyze_dns(item.get("packets", []))
+    except (ValueError, TypeError, FloatingPointError):
+        raise HTTPException(500, "DNS analysis could not be computed for this capture.")
 
 
 @app.get("/api/analyses/{analysis_id}/packets")
@@ -140,7 +198,71 @@ def packets(analysis_id: str, page: int = Query(1, ge=1), page_size: int = Query
         raise HTTPException(400, "Unsupported sort field.")
     rows.sort(key=lambda p: p.get(sort_by, 0), reverse=order.lower() == "desc")
     start = (page-1)*page_size
-    return {"items": rows[start:start+page_size], "total": len(rows), "page": page, "page_size": page_size}
+    return {"items": [_enrich_packet(row) for row in rows[start:start+page_size]], "total": len(rows), "page": page, "page_size": page_size}
+
+
+@app.get("/api/analyses/{analysis_id}/report")
+def audit_report(analysis_id: str):
+    item = _get(analysis_id)
+    security = security_analysis(analysis_id)
+    dns = analyze_dns(item.get("packets", []))
+    summary = item["summary"]
+    protocols = [{"name": name, "packets": count, "percentage": round(count * 100 / max(summary["total_packets"], 1), 2)} for name, count in sorted(summary.get("protocols", {}).items(), key=lambda row: row[1], reverse=True)]
+    endpoint_counts = Counter()
+    for packet in item.get("packets", []):
+        endpoint_counts[packet.get("src_ip", "")] += 1
+        endpoint_counts[packet.get("dst_ip", "")] += 1
+    endpoints = [_enrich_endpoint(ip, count) for ip, count in endpoint_counts.most_common(10)]
+    titles = [alert["title"] for alert in security["threat_indicators"]]
+    recs = []
+    if security["total_anomalies_detected"]:
+        recs.append("Review anomalous flows and validate the endpoints against approved business activity.")
+    if any(title.startswith("Cleartext") for title in titles):
+        recs.append("Replace cleartext application protocols with encrypted alternatives and restrict legacy services at network boundaries.")
+    if any("Port Scanning" in title for title in titles):
+        recs.append("Investigate the scanning source and apply rate limits or an ingress ACL scoped to required destination ports.")
+    if any("High-Risk Port" in title for title in titles):
+        recs.append("Confirm exposed legacy services are required; disable them or restrict access to trusted management networks.")
+    if not recs:
+        recs.append("Maintain current segmentation and monitoring; review this capture alongside endpoint and firewall telemetry.")
+    return {"report_id": str(uuid.uuid4()), "generated_at": datetime.now(timezone.utc).isoformat(),
+            "capture_metadata": {"file_name": summary["filename"], "size_bytes": summary["total_bytes"], "duration_seconds": summary["duration_seconds"], "packet_count": summary["total_packets"], "flow_count": len(item.get("flows", []))},
+            "executive_summary": {"risk_level": security["risk_level"], "score": security["overall_risk_score"], "explanation": security["risk_summary"]},
+            "threat_summary": {"anomalies": security["total_anomalies_detected"], "cleartext_risks": sum(t["title"].startswith("Cleartext") for t in security["threat_indicators"]), "port_scans": sum("Port Scanning" in t["title"] for t in security["threat_indicators"]), "dns_queries": dns["total_dns_queries"], "unique_dns_domains": dns["unique_domains_count"], "dga_candidates": dns["dga_candidates_count"], "suspicious_dns_tlds": dns["suspicious_tld_count"], "indicators": security["threat_indicators"]},
+            "dns_summary": {key: dns[key] for key in ("total_dns_queries", "unique_domains_count", "dga_candidates_count", "suspicious_tld_count")},
+            "top_protocols": protocols[:10], "top_endpoints": endpoints, "actionable_recommendations": recs}
+
+
+@app.post("/api/analyses/{analysis_id}/ai/summary")
+def copilot_summary(analysis_id: str, request: CopilotSummaryRequest | None = None):
+    item = _get(analysis_id)
+    provider = request.provider if request else "auto"
+    if provider not in {"auto", "offline", "gemini", "groq", "openai"}:
+        raise HTTPException(422, "Unsupported AI provider.")
+    try:
+        return generate_summary(item, provider)
+    except (ValueError, TypeError, KeyError, FloatingPointError):
+        raise HTTPException(500, "AI incident summary could not be generated from this capture.")
+
+
+@app.post("/api/analyses/{analysis_id}/ai/chat")
+def copilot_chat(analysis_id: str, request: CopilotChatRequest):
+    item = _get(analysis_id)
+    if not request.question.strip():
+        raise HTTPException(422, "Question must contain non-whitespace text.")
+    if request.provider not in {"auto", "offline", "gemini", "groq", "openai"}:
+        raise HTTPException(422, "Unsupported AI provider.")
+    try:
+        return answer_question(item, request.question, request.provider)
+    except (ValueError, TypeError, KeyError, FloatingPointError):
+        raise HTTPException(500, "AI Copilot could not answer from this capture.")
+
+
+# Keep the one-segment analysis route after all named subresources.
+@app.get("/api/analyses/{analysis_id}")
+def analysis(analysis_id: str):
+    item = _get(analysis_id)
+    return {k:v for k,v in item.items() if k != "packets"}
 
 
 @app.get("/")

@@ -16,6 +16,11 @@ const state = {
   packetController: null,
   securityLoading: false,
   securityLoaded: false,
+  dnsLoading: false,
+  dnsLoaded: false,
+  aiSummaryLoading: false,
+  aiSummaryLoaded: false,
+  aiChatLoading: false,
   searchTimer: null,
   selectedFile: null,
   view: "overview"
@@ -211,9 +216,123 @@ async function apiGet(url, signal) {
   return response.json();
 }
 
+async function apiPost(url, payload) {
+  let response;
+  try {
+    response = await fetch(url, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  } catch {
+    throw new Error("Unable to connect to the analysis server.");
+  }
+  if (!response.ok) {
+    let message = "The Copilot request failed.";
+    try { const body = await response.json(); if (typeof body.detail === "string") message = body.detail; } catch { /* Keep fallback. */ }
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+function markdownToSafeHtml(markdown) {
+  const inline = (text) => escapeHtml(text).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  const html = [];
+  let listType = "";
+  const closeList = () => { if (listType) { html.push(`</${listType}>`); listType = ""; } };
+  for (const line of String(markdown || "").split(/\r?\n/)) {
+    const heading = /^(#{1,3})\s+(.+)$/.exec(line);
+    const bullet = /^\s*[-*]\s+(.+)$/.exec(line);
+    const numbered = /^\s*\d+[.)]\s+(.+)$/.exec(line);
+    if (heading) { closeList(); const level = heading[1].length; html.push(`<h${level}>${inline(heading[2])}</h${level}>`); }
+    else if (bullet || numbered) {
+      const wanted = bullet ? "ul" : "ol";
+      if (listType !== wanted) { closeList(); listType = wanted; html.push(`<${listType}>`); }
+      html.push(`<li>${inline((bullet || numbered)[1])}</li>`);
+    } else if (/^>\s?/.test(line)) { closeList(); html.push(`<blockquote>${inline(line.replace(/^>\s?/, ""))}</blockquote>`); }
+    else if (line.trim()) { closeList(); html.push(`<p>${inline(line)}</p>`); }
+    else closeList();
+  }
+  closeList();
+  return html.join("");
+}
+
+function copilotProviderLabel(provider) {
+  return provider === "offline_heuristic" ? "⚡ Offline Smart Analyst" : `🧠 ${String(provider || "LLM").toUpperCase()} connected`;
+}
+
+async function loadCopilotSummary(force = false) {
+  if (state.aiSummaryLoading || (state.aiSummaryLoaded && !force)) return;
+  const button = document.getElementById("ai-generate-report");
+  const status = document.getElementById("ai-report-status");
+  const report = document.getElementById("ai-report");
+  if (!button || !status || !report) return;
+  state.aiSummaryLoading = true;
+  button.disabled = true;
+  button.innerHTML = '<i class="spinner" aria-hidden="true"></i> Generating report…';
+  status.textContent = "Reviewing capture telemetry…";
+  try {
+    const data = await apiPost(`/api/analyses/${encodeURIComponent(state.analysisId)}/ai/summary`, { provider: "auto" });
+    report.innerHTML = markdownToSafeHtml(data.summary_markdown);
+    status.textContent = `Generated ${new Date(data.generated_at).toLocaleString()} · ${copilotProviderLabel(data.provider_used)}`;
+    $("#ai-provider-status").textContent = copilotProviderLabel(data.provider_used);
+    $("#ai-copy-report").disabled = false;
+    state.aiSummaryLoaded = true;
+  } catch (error) {
+    console.error("AI incident summary failed:", error);
+    status.textContent = error.message || "The incident summary could not be generated.";
+  } finally {
+    state.aiSummaryLoading = false;
+    button.disabled = false;
+    button.textContent = "Generate AI Executive Report";
+  }
+}
+
+function appendCopilotMessage(role, message, provider) {
+  const history = document.getElementById("ai-chat-history");
+  if (!history) return;
+  history.querySelector(".ai-chat-empty")?.remove();
+  const article = document.createElement("article");
+  article.className = `ai-message ai-message-${role}`;
+  const heading = document.createElement("strong");
+  heading.textContent = role === "user" ? "You" : `Copilot · ${provider || "offline_heuristic"}`;
+  const body = document.createElement("div");
+  body.className = "ai-markdown";
+  body.innerHTML = markdownToSafeHtml(message);
+  article.append(heading, body);
+  history.append(article);
+  history.scrollTop = history.scrollHeight;
+}
+
+async function askCopilot(question) {
+  const cleanQuestion = String(question || "").trim();
+  if (!cleanQuestion || state.aiChatLoading) return;
+  const input = document.getElementById("ai-chat-input");
+  const submit = document.getElementById("ai-chat-submit");
+  state.aiChatLoading = true;
+  submit.disabled = true;
+  input.value = "";
+  appendCopilotMessage("user", cleanQuestion);
+  const pending = document.createElement("article");
+  pending.className = "ai-message ai-message-assistant ai-pending";
+  pending.textContent = "Copilot is reviewing the capture…";
+  $("#ai-chat-history").append(pending);
+  try {
+    const data = await apiPost(`/api/analyses/${encodeURIComponent(state.analysisId)}/ai/chat`, { question: cleanQuestion, provider: "auto" });
+    pending.remove();
+    appendCopilotMessage("assistant", data.answer, data.provider_used);
+    $("#ai-provider-status").textContent = copilotProviderLabel(data.provider_used);
+  } catch (error) {
+    pending.remove();
+    appendCopilotMessage("assistant", error.message || "The Copilot could not answer this question.", "offline");
+  } finally {
+    state.aiChatLoading = false;
+    submit.disabled = false;
+    input.focus();
+  }
+}
+
 async function loadAnalysis(analysisId) {
   state.analysisId = analysisId;
   state.securityLoaded = false;
+  state.dnsLoaded = false;
+  state.aiSummaryLoaded = false;
   $("#upload-screen").hidden = true;
   $("#analysis-shell").hidden = false;
   $("#view-content").setAttribute("aria-busy", "true");
@@ -223,9 +342,11 @@ async function loadAnalysis(analysisId) {
     state.analysis = analysis;
     renderAnalysis(analysis);
     loadSecurity(analysisId);
+    loadDns(analysisId);
     $("#view-content").setAttribute("aria-busy", "false");
     const requestedView = window.location.hash.slice(1);
-    setView(["overview", "packets", "flows", "protocols", "security", "about"].includes(requestedView) ? requestedView : "overview", false);
+    setView(["overview", "packets", "flows", "protocols", "security", "dns", "ai", "about"].includes(requestedView) ? requestedView : "overview", false);
+    if (requestedView === "ai") loadCopilotSummary();
     await loadPackets();
   } catch (error) {
     $("#view-content").setAttribute("aria-busy", "false");
@@ -274,6 +395,87 @@ function showSecurityFallback(message) {
   if (content) content.hidden = true;
 }
 
+async function loadDns(analysisId, force = false) {
+  if (!analysisId) return showDnsFallback("Analyze a capture before opening DNS Inspector.");
+  if (state.dnsLoading || (state.dnsLoaded && !force)) return;
+  const loading = document.getElementById("dns-loading");
+  const content = document.getElementById("dns-content");
+  if (!loading || !content) {
+    console.error("DNS Inspector container is missing from the document.");
+    return;
+  }
+  state.dnsLoading = true;
+  loading.hidden = false;
+  loading.textContent = "Loading DNS inspection…";
+  content.hidden = true;
+  try {
+    const data = await apiGet(`/api/analyses/${encodeURIComponent(analysisId)}/dns`);
+    renderDns(data);
+    state.dnsLoaded = true;
+  } catch (error) {
+    console.error("DNS inspection request failed:", error);
+    showDnsFallback(error.message || "DNS inspection could not be loaded.");
+  } finally {
+    state.dnsLoading = false;
+  }
+}
+
+function showDnsFallback(message) {
+  const loading = document.getElementById("dns-loading");
+  if (loading) { loading.hidden = false; loading.textContent = message; }
+  const content = document.getElementById("dns-content");
+  if (content) content.hidden = true;
+}
+
+function renderDns(data) {
+  const domains = Array.isArray(data.domains) ? data.domains : [];
+  const queries = Array.isArray(data.queries) ? data.queries : [];
+  $("#dns-loading").hidden = true;
+  $("#dns-content").hidden = false;
+  $("#dns-query-total").textContent = `${formatNumber(data.total_dns_queries || 0)} queries`;
+  $("#dns-metric-queries").textContent = formatNumber(data.total_dns_queries || 0);
+  $("#dns-metric-domains").textContent = formatNumber(data.unique_domains_count || 0);
+  $("#dns-metric-dga").textContent = formatNumber(data.dga_candidates_count || 0);
+  $("#dns-metric-tlds").textContent = formatNumber(data.suspicious_tld_count || 0);
+  $("#dns-dga-card").classList.toggle("dns-alert", Number(data.dga_candidates_count) > 0);
+  $("#dns-tld-card").classList.toggle("dns-warning", Number(data.suspicious_tld_count) > 0);
+  $("#dns-activity-count").textContent = formatNumber(data.total_dns_queries || 0);
+  const flagged = domains.filter((item) => item.threat_level !== "Safe").length;
+  $("#dns-activity-summary").textContent = flagged ? `${formatNumber(data.total_dns_queries || 0)} queries · ${formatNumber(flagged)} flagged domains` : `${formatNumber(data.total_dns_queries || 0)} queries · no flagged domains`;
+  $("#dns-empty").hidden = queries.length > 0;
+  $("#dns-query-empty").hidden = queries.length > 0;
+  const renderRows = () => {
+    const search = $("#dns-search").value.trim().toLowerCase();
+    const threat = $("#dns-threat-filter").value;
+    const filtered = domains.filter((item) => {
+      const haystack = JSON.stringify(item).toLowerCase();
+      return (!search || haystack.includes(search)) && (!threat || item.threat_level === threat);
+    });
+    $("#dns-domain-rows").innerHTML = filtered.map((item) => {
+      const level = item.threat_level === "High Risk" ? "high" : item.threat_level === "Suspicious" ? "medium" : "low";
+      const core = item.domain.split(".").slice(-2, -1)[0] || item.domain;
+      const entropyWidth = Math.max(0, Math.min(100, Number(item.entropy_score || 0) / 4.5 * 100));
+      const client = item.client_ips?.[0] || "Unknown";
+      const privateClient = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(client);
+      const signal = (item.threat_reasons || []).map(escapeHtml).join(" · ") || "No heuristic signals";
+      return `<tr><td><span class="dns-domain-name">${escapeHtml(item.domain)}</span><button class="dns-copy" type="button" data-copy-domain="${escapeHtml(item.domain)}" aria-label="Copy ${escapeHtml(item.domain)}">Copy</button></td><td>${formatNumber(item.query_count)}</td><td><span class="entropy-cell"><b>${Number(item.entropy_score || 0).toFixed(2)}</b><i><span style="width:${entropyWidth}%"></span></i></span></td><td><span class="dns-threat threat-${level}">${item.is_dga_candidate ? "DGA Alert" : escapeHtml(item.threat_level || "Safe")}</span></td><td class="dns-signals">${signal}</td><td><span class="dns-client">${escapeHtml(client)}</span><small class="dns-scope ${privateClient ? "private" : "public"}">${privateClient ? "Private" : "Public"}</small></td></tr>`;
+    }).join("");
+    $("#dns-filter-empty").hidden = domains.length === 0 || filtered.length > 0;
+    $$("[data-copy-domain]").forEach((button) => button.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(button.dataset.copyDomain); button.textContent = "Copied"; }
+      catch (error) { console.error("Domain copy failed:", error); button.textContent = "Copy failed"; }
+    }));
+  };
+  renderRows();
+  $("#dns-search").oninput = renderRows;
+  $("#dns-threat-filter").onchange = renderRows;
+  $("#dns-query-rows").innerHTML = queries.map((event) => {
+    const timestamp = Number(event.timestamp);
+    const shownTime = Number.isFinite(timestamp) ? new Date(timestamp * 1000).toLocaleString() : "—";
+    return `<tr><td class="dns-domain-name">${escapeHtml(event.domain)}</td><td>${escapeHtml(event.query_type || "A")}</td><td>${escapeHtml(event.client_ip || "Unknown")}</td><td>${escapeHtml(event.server_ip || "Unknown")}</td><td>${escapeHtml(shownTime)}</td></tr>`;
+  }).join("");
+}
+
 function renderSecurity(data) {
   const requiredIds = ["security-loading", "security-content", "security-health-score", "security-health-summary", "risk-card", "risk-score", "risk-level", "risk-summary", "anomaly-count", "threat-count", "cleartext-count", "threat-list", "anomaly-rows", "anomaly-empty", "anomaly-filter", "ml-info"];
   const missing = requiredIds.filter((id) => !document.getElementById(id));
@@ -298,6 +500,9 @@ function renderSecurity(data) {
   $("#threat-count").textContent = formatNumber(threats.length);
   $("#cleartext-count").textContent = formatNumber(threats.filter((item) => item.title?.startsWith("Cleartext")).length);
   $("#threat-list").innerHTML = threats.length ? threats.map((item) => `<article class="threat-card"><span class="severity severity-${String(item.severity || "medium").toLowerCase()}">${escapeHtml(item.severity || "Info")}</span><div><strong>${escapeHtml(item.title)}</strong><p>${escapeHtml(item.description)}</p><small>${(item.affected_endpoints || []).map(escapeHtml).join(" · ")}</small></div></article>`).join("") : '<div class="security-empty">No heuristic threat indicators detected.</div>';
+  renderGeoDistribution("#security-geo", data.geo_distribution || []);
+  renderGeoDistribution("#overview-geo", data.geo_distribution || []);
+  loadAuditRecommendations();
   const renderRows = (query = "") => {
     const filtered = anomalies.filter((flow) => JSON.stringify(flow).toLowerCase().includes(query.toLowerCase()));
     $("#anomaly-empty").hidden = filtered.length > 0;
@@ -307,6 +512,73 @@ function renderSecurity(data) {
   $("#anomaly-filter").oninput = (event) => renderRows(event.target.value);
   const info = data.ml_model_info || {};
   $("#ml-info").textContent = `${info.model_type || "Model unavailable"} · ${formatNumber(info.feature_count || 0)} flow features · ${formatNumber(info.flow_count_evaluated || 0)} flows evaluated. ${info.note || ""}`;
+}
+
+async function loadAuditRecommendations() {
+  try {
+    const report = await apiGet(`/api/analyses/${encodeURIComponent(state.analysisId)}/report`);
+    const target = document.getElementById("security-recommendations");
+    if (target) target.innerHTML = (report.actionable_recommendations || []).map((recommendation) => `<div class="recommendation-item">${escapeHtml(recommendation)}</div>`).join("") || '<div class="security-empty">No recommendations available.</div>';
+  } catch (error) {
+    const target = document.getElementById("security-recommendations");
+    if (target) target.textContent = error.message || "Recommendations could not be loaded.";
+  }
+}
+
+async function exportAuditReport(format) {
+  try {
+    const report = await apiGet(`/api/analyses/${encodeURIComponent(state.analysisId)}/report`);
+    if (format === "json") {
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `analysis_${state.analysisId}_report.json`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
+    const doc = document.getElementById("audit-print-document");
+    if (!doc) throw new Error("Print report container is unavailable.");
+    const metadata = report.capture_metadata || {};
+    const executive = report.executive_summary || {};
+    doc.innerHTML = `<header><div class="print-kicker">DEEP PACKET ANALYZER · SECURITY AUDIT</div><h1>Executive Traffic &amp; Security Audit</h1><p>Generated ${escapeHtml(report.generated_at || "")} · Report ${escapeHtml(report.report_id || "")}</p></header><section><h2>Executive assessment</h2><div class="print-risk risk-${escapeHtml(String(executive.risk_level || "Low").toLowerCase())}">${escapeHtml(executive.risk_level || "Low")} Risk · ${formatNumber(executive.score || 0)} / 100</div><p>${escapeHtml(executive.explanation || "No summary available.")}</p></section><section><h2>Capture metadata</h2><dl><dt>File</dt><dd>${escapeHtml(metadata.file_name || "Unknown")}</dd><dt>Packets</dt><dd>${formatNumber(metadata.packet_count || 0)}</dd><dt>Flows</dt><dd>${formatNumber(metadata.flow_count || 0)}</dd><dt>Duration</dt><dd>${formatDuration(metadata.duration_seconds || 0)}</dd><dt>Bytes</dt><dd>${formatBytes(metadata.size_bytes || 0)}</dd></dl></section><section><h2>Threat summary</h2><p>${formatNumber(report.threat_summary?.anomalies || 0)} anomalies · ${formatNumber(report.threat_summary?.cleartext_risks || 0)} cleartext risks · ${formatNumber(report.threat_summary?.port_scans || 0)} port scans</p><ul>${(report.threat_summary?.indicators || []).map((item) => `<li><strong>${escapeHtml(item.title)}</strong> — ${escapeHtml(item.description)}</li>`).join("") || "<li>No heuristic indicators detected.</li>"}</ul></section><section><h2>Top protocols</h2>${(report.top_protocols || []).map((item) => { const percentage = Math.max(0, Math.min(100, Number(item.percentage) || 0)); return `<div class="print-protocol-row"><span>${escapeHtml(item.name)}</span><span>${formatNumber(item.percentage)}%</span><i><b style="width:${percentage}%"></b></i></div>`; }).join("") || "<p>No protocol data.</p>"}</section><section><h2>Top endpoints</h2><ul>${(report.top_endpoints || []).map((item) => `<li>${escapeHtml(item.flag_emoji)} ${escapeHtml(item.ip)} — ${escapeHtml(item.organization)} (${escapeHtml(item.category)})</li>`).join("")}</ul></section><section><h2>Recommended actions</h2><ol>${(report.actionable_recommendations || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ol></section><footer>Offline IP tags are approximate organization labels, not geolocation or threat verdicts.</footer>`;
+    doc.hidden = false;
+    window.print();
+    window.setTimeout(() => { doc.hidden = true; }, 1000);
+  } catch (error) {
+    console.error("Audit report export failed:", error);
+    showGlobalError(error.message || "Report export failed.", false);
+  }
+}
+
+function renderGeoDistribution(selector, endpoints) {
+  const target = $(selector);
+  if (!target) return;
+  target.innerHTML = "";
+  if (!endpoints.length) {
+    target.innerHTML = '<div class="security-empty">No public IPv4 endpoints observed.</div>';
+    return;
+  }
+  target.innerHTML = endpoints.map((item) => {
+    const rawCode = String(item.country_code || "WAN").toUpperCase();
+    const validCountry = /^[A-Z]{2}$/.test(rawCode);
+    const countryCode = escapeHtml(rawCode);
+    let flagImg = "??";
+    if (item.category === "Private Network" || rawCode === "LAN") flagImg = "??";
+    else if (validCountry) {
+      const code = rawCode.toLowerCase();
+      const alt = escapeHtml(code);
+      flagImg = `<img src="https://flagcdn.com/20x15/${code}.png" width="20" height="15" alt="${alt}" class="geo-flag-img" onerror="this.outerHTML='??'">`;
+    }
+    return `<div class="geo-card"><div class="geo-card-main"><span class="geo-flag-wrapper">${flagImg}</span><span class="geo-country-code">${countryCode}</span><span class="geo-ip-text">${escapeHtml(item.ip || "")}</span></div><span class="geo-org-tag">${escapeHtml(item.organization || item.country_name || "Public WAN")}</span></div>`;
+  }).join("");
+}
+function endpointMarkup(ip, geo, port = null) {
+  const flag = geo?.flag_emoji || "🌐";
+  const org = geo?.organization || "Unclassified";
+  const country = geo?.country_code || "WAN";
+  return `<span class="endpoint-wrap"><span class="endpoint-main"><span class="geo-badge country-pill">${escapeHtml(flag)} ${escapeHtml(country)}</span><span class="geo-ip font-mono">${escapeHtml(ip || "—")}${port !== null ? `<span class="muted-cell">:${escapeHtml(port || "—")}</span>` : ""}</span></span><small class="geo-org-badge endpoint-org-badge">${escapeHtml(org)}</small></span>`;
 }
 
 function showGlobalError(message, loading) {
@@ -423,7 +695,7 @@ function renderRankList(selector, rows, unit) {
   }
   const max = Math.max(1, ...rows.map((row) => row.value));
   target.innerHTML = rows.map((row) => `
-    <div class="rank-row"><span class="rank-label" title="${escapeHtml(row.name)}">${escapeHtml(row.name)}</span>
+    <div class="rank-row"><span class="rank-label" title="${escapeHtml(row.name)}"><span class="geo-badge country-pill">${escapeHtml(row.flag_emoji || "🌐")} ${escapeHtml(row.country_code || "WAN")}</span><span class="geo-ip font-mono">${escapeHtml(row.name)}</span><small class="geo-org-badge">${escapeHtml(row.organization || "Public WAN")}</small></span>
       <span class="rank-track" aria-hidden="true"><i class="rank-fill" style="width:${(row.value / max) * 100}%"></i></span>
       <span class="rank-value" title="${formatNumber(row.value)} ${unit.toLowerCase()}">${formatNumber(row.value)}</span>
     </div>`).join("");
@@ -435,8 +707,8 @@ function renderFlows(flows) {
   $("#flow-table-caption").textContent = `${formatNumber(flows.length)} directional flow records`;
   $("#flow-empty").hidden = flows.length > 0;
   target.innerHTML = flows.map((flow) => `<tr>
-    <td class="endpoint">${escapeHtml(flow.src_ip || "—")}<span class="muted-cell">:${escapeHtml(flow.src_port || "—")}</span></td>
-    <td class="endpoint">${escapeHtml(flow.dst_ip || "—")}<span class="muted-cell">:${escapeHtml(flow.dst_port || "—")}</span></td>
+    <td class="endpoint">${endpointMarkup(flow.src_ip, flow.src_geo, flow.src_port)}</td>
+    <td class="endpoint">${endpointMarkup(flow.dst_ip, flow.dst_geo, flow.dst_port)}</td>
     <td>${protocolBadge(flow.transport)}</td><td>${protocolBadge(flow.application)}</td>
     <td>${formatNumber(flow.packets)}</td><td>${formatBytes(flow.bytes)}</td>
   </tr>`).join("");
@@ -472,12 +744,32 @@ function protocolBadge(value, color = "") {
 }
 
 function setupNavigation() {
+  $("#ai-generate-report").addEventListener("click", () => loadCopilotSummary(true));
+  $("#ai-copy-report").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("#ai-report").innerText);
+      $("#ai-report-status").textContent = "Report copied to clipboard.";
+    } catch (error) {
+      console.error("AI report copy failed:", error);
+      $("#ai-report-status").textContent = "Clipboard access is unavailable in this browser.";
+    }
+  });
+  $("#ai-chat-form").addEventListener("submit", (event) => { event.preventDefault(); askCopilot($("#ai-chat-input").value); });
+  $$('[data-ai-prompt]').forEach((button) => button.addEventListener("click", () => askCopilot(button.dataset.aiPrompt)));
+  $$('[data-action="print"], [data-action="json"]').forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await exportAuditReport(button.dataset.action);
+    } catch (error) {
+      console.error(`Report ${button.dataset.action} action failed:`, error);
+      showGlobalError(error.message || "The audit report action failed.", false);
+    }
+  }));
   $$('[data-view-link]').forEach((link) => link.addEventListener("click", async (event) => {
     event.preventDefault();
     closeSidebar();
     const requestedView = link.dataset.viewLink;
     console.log("Switching to view:", requestedView);
-    if (state.analysis && ["overview", "packets", "flows", "protocols", "security", "about"].includes(requestedView)) {
+    if (state.analysis && ["overview", "packets", "flows", "protocols", "security", "dns", "ai", "about"].includes(requestedView)) {
       setView(requestedView, true);
       if (requestedView === "security") {
         try {
@@ -487,14 +779,18 @@ function setupNavigation() {
           showSecurityFallback(error.message || "Security insights could not be loaded.");
         }
       }
+      if (requestedView === "dns") loadDns(state.analysisId, true);
+      if (requestedView === "ai") loadCopilotSummary();
     }
   }));
   window.addEventListener("hashchange", () => {
     const requestedView = window.location.hash.slice(1);
-    if (state.analysis && ["overview", "packets", "flows", "protocols", "security", "about"].includes(requestedView)) {
+    if (state.analysis && ["overview", "packets", "flows", "protocols", "security", "dns", "ai", "about"].includes(requestedView)) {
       console.log("Switching to view:", requestedView);
       setView(requestedView, false);
       if (requestedView === "security") loadSecurity(state.analysisId);
+      if (requestedView === "dns") loadDns(state.analysisId);
+      if (requestedView === "ai") loadCopilotSummary();
     }
   });
   $("#menu-toggle").addEventListener("click", () => {
@@ -631,9 +927,9 @@ function renderPackets(result) {
   $("#packet-rows").innerHTML = result.items.map((packet) => `<tr>
     <td class="muted-cell">${formatNumber(packet.number)}</td>
     <td>${escapeHtml(formatTimestamp(packet.timestamp))}</td>
-    <td class="mono-cell">${escapeHtml(packet.src_ip || "—")}</td>
+    <td class="mono-cell">${endpointMarkup(packet.src_ip, packet.src_geo)}</td>
     <td>${packet.src_port || "—"}</td>
-    <td class="mono-cell">${escapeHtml(packet.dst_ip || "—")}</td>
+    <td class="mono-cell">${endpointMarkup(packet.dst_ip, packet.dst_geo)}</td>
     <td>${packet.dst_port || "—"}</td>
     <td>${protocolBadge(packet.transport)}</td>
     <td>${protocolBadge(packet.application)}</td>
