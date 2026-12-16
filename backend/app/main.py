@@ -9,6 +9,7 @@ import uuid
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from app.ml import analyze_security
 
 app = FastAPI(title="Deep Packet Analyzer API", version="1.0.0")
 MAX_UPLOAD = int(os.getenv("MAX_UPLOAD_SIZE", os.getenv("MAX_UPLOAD_BYTES", str(200 * 1024 * 1024))))
@@ -92,8 +93,12 @@ def _summarize(name, packets):
         if p["src_port"]: ports[str(p["src_port"])] += 1
         if p["dst_port"]: ports[str(p["dst_port"])] += 1
         key = (p["src_ip"], p["dst_ip"], p["src_port"], p["dst_port"], p["transport"])
-        flow = flow_map.setdefault(key, {"src_ip": key[0], "dst_ip": key[1], "src_port": key[2], "dst_port": key[3], "transport": key[4], "packets": 0, "bytes": 0, "application": p["application"]})
+        flow = flow_map.setdefault(key, {"src_ip": key[0], "dst_ip": key[1], "src_port": key[2], "dst_port": key[3], "transport": key[4], "packets": 0, "bytes": 0, "application": p["application"], "_first_timestamp": p["timestamp"], "_last_timestamp": p["timestamp"]})
         flow["packets"] += 1; flow["bytes"] += p["length"]
+        flow["_first_timestamp"] = min(flow["_first_timestamp"], p["timestamp"])
+        flow["_last_timestamp"] = max(flow["_last_timestamp"], p["timestamp"])
+    for flow in flow_map.values():
+        flow["duration_seconds"] = max(0.0, flow.pop("_last_timestamp") - flow.pop("_first_timestamp"))
     summary = {"filename": name, "total_packets": len(packets), "total_bytes": sum(p["length"] for p in packets), "duration_seconds": max(0, last-first), "unique_sources": len(set(srcs)-{""}), "unique_destinations": len(set(dsts)-{""}), "tcp_packets": transports["TCP"], "udp_packets": transports["UDP"], "protocols": dict(apps)}
     timeline = defaultdict(lambda: {"packets": 0, "bytes": 0})
     for p in packets:
@@ -110,6 +115,15 @@ def _get(analysis_id):
 def analysis(analysis_id: str):
     item = _get(analysis_id)
     return {k:v for k,v in item.items() if k != "packets"}
+
+
+@app.get("/api/analyses/{analysis_id}/security")
+def security_analysis(analysis_id: str):
+    item = _get(analysis_id)
+    try:
+        return analyze_security(item.get("flows", []))
+    except (ValueError, TypeError, FloatingPointError):
+        raise HTTPException(500, "Security analysis could not be computed for this capture.")
 
 
 @app.get("/api/analyses/{analysis_id}/packets")

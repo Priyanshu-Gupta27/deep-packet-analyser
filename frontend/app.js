@@ -14,6 +14,8 @@ const state = {
   packetCacheKey: "",
   packetCache: null,
   packetController: null,
+  securityLoading: false,
+  securityLoaded: false,
   searchTimer: null,
   selectedFile: null,
   view: "overview"
@@ -211,6 +213,7 @@ async function apiGet(url, signal) {
 
 async function loadAnalysis(analysisId) {
   state.analysisId = analysisId;
+  state.securityLoaded = false;
   $("#upload-screen").hidden = true;
   $("#analysis-shell").hidden = false;
   $("#view-content").setAttribute("aria-busy", "true");
@@ -219,15 +222,91 @@ async function loadAnalysis(analysisId) {
     const analysis = await apiGet(`/api/analyses/${encodeURIComponent(analysisId)}`);
     state.analysis = analysis;
     renderAnalysis(analysis);
+    loadSecurity(analysisId);
     $("#view-content").setAttribute("aria-busy", "false");
     const requestedView = window.location.hash.slice(1);
-    setView(["overview", "packets", "flows", "protocols", "about"].includes(requestedView) ? requestedView : "overview", false);
+    setView(["overview", "packets", "flows", "protocols", "security", "about"].includes(requestedView) ? requestedView : "overview", false);
     await loadPackets();
   } catch (error) {
     $("#view-content").setAttribute("aria-busy", "false");
     if (error.message === "Unable to connect to the analysis server.") setHealth(false);
     showGlobalError(error.message, false);
   }
+}
+
+async function loadSecurity(analysisId, force = false) {
+  console.log("Loading security data for ID:", analysisId);
+  if (!analysisId) {
+    showSecurityFallback("Analyze a capture before opening Security & AI.");
+    return;
+  }
+  if (state.securityLoading || (state.securityLoaded && !force)) return;
+  const loading = document.getElementById("security-loading");
+  const content = document.getElementById("security-content");
+  if (!loading || !content) {
+    console.error("Security view container is missing from the document.");
+    showSecurityFallback("Security view could not be displayed because required page elements are missing.");
+    return;
+  }
+  state.securityLoading = true;
+  loading.hidden = false;
+  loading.textContent = "Loading security insights…";
+  content.hidden = true;
+  try {
+    const data = await apiGet(`/api/analyses/${encodeURIComponent(analysisId)}/security`);
+    renderSecurity(data);
+    state.securityLoaded = true;
+  } catch (error) {
+    console.error("Security data request failed:", error);
+    showSecurityFallback(error.message || "Security insights could not be loaded.");
+  } finally {
+    state.securityLoading = false;
+  }
+}
+
+function showSecurityFallback(message) {
+  const loading = document.getElementById("security-loading");
+  if (loading) {
+    loading.hidden = false;
+    loading.textContent = message;
+  }
+  const content = document.getElementById("security-content");
+  if (content) content.hidden = true;
+}
+
+function renderSecurity(data) {
+  const requiredIds = ["security-loading", "security-content", "security-health-score", "security-health-summary", "risk-card", "risk-score", "risk-level", "risk-summary", "anomaly-count", "threat-count", "cleartext-count", "threat-list", "anomaly-rows", "anomaly-empty", "anomaly-filter", "ml-info"];
+  const missing = requiredIds.filter((id) => !document.getElementById(id));
+  if (missing.length) {
+    console.error("Cannot render Security & AI; missing elements:", missing);
+    showSecurityFallback("Security insights could not be rendered because required page elements are missing.");
+    return;
+  }
+  const risk = Math.max(0, Math.min(100, Number(data.overall_risk_score) || 0));
+  const level = ["Low", "Medium", "High"].includes(data.risk_level) ? data.risk_level : "Low";
+  $("#security-loading").hidden = true;
+  $("#security-content").hidden = false;
+  $("#security-health-score").textContent = `${risk} · ${level}`;
+  $("#security-health-summary").textContent = data.risk_summary || "Security analysis complete.";
+  $("#risk-card").className = `panel risk-card risk-${level.toLowerCase()}`;
+  $("#risk-score").textContent = String(risk);
+  $("#risk-level").textContent = `${level} Risk`;
+  $("#risk-summary").textContent = data.risk_summary || "No summary available.";
+  const anomalies = data.anomalous_flows || [];
+  const threats = data.threat_indicators || [];
+  $("#anomaly-count").textContent = formatNumber(data.total_anomalies_detected || 0);
+  $("#threat-count").textContent = formatNumber(threats.length);
+  $("#cleartext-count").textContent = formatNumber(threats.filter((item) => item.title?.startsWith("Cleartext")).length);
+  $("#threat-list").innerHTML = threats.length ? threats.map((item) => `<article class="threat-card"><span class="severity severity-${String(item.severity || "medium").toLowerCase()}">${escapeHtml(item.severity || "Info")}</span><div><strong>${escapeHtml(item.title)}</strong><p>${escapeHtml(item.description)}</p><small>${(item.affected_endpoints || []).map(escapeHtml).join(" · ")}</small></div></article>`).join("") : '<div class="security-empty">No heuristic threat indicators detected.</div>';
+  const renderRows = (query = "") => {
+    const filtered = anomalies.filter((flow) => JSON.stringify(flow).toLowerCase().includes(query.toLowerCase()));
+    $("#anomaly-empty").hidden = filtered.length > 0;
+    $("#anomaly-rows").innerHTML = filtered.map((flow) => `<tr><td>${escapeHtml(`${flow.src_ip}:${flow.src_port} → ${flow.dst_ip}:${flow.dst_port} / ${flow.transport}`)}</td><td>${formatNumber(flow.anomaly_score)}</td><td>${formatBytes(flow.bytes)}</td><td>${formatNumber(flow.packets)}</td><td>${escapeHtml(flow.reason)}</td></tr>`).join("");
+  };
+  renderRows();
+  $("#anomaly-filter").oninput = (event) => renderRows(event.target.value);
+  const info = data.ml_model_info || {};
+  $("#ml-info").textContent = `${info.model_type || "Model unavailable"} · ${formatNumber(info.feature_count || 0)} flow features · ${formatNumber(info.flow_count_evaluated || 0)} flows evaluated. ${info.note || ""}`;
 }
 
 function showGlobalError(message, loading) {
@@ -393,10 +472,30 @@ function protocolBadge(value, color = "") {
 }
 
 function setupNavigation() {
-  $$('[data-view-link]').forEach((link) => link.addEventListener("click", () => closeSidebar()));
+  $$('[data-view-link]').forEach((link) => link.addEventListener("click", async (event) => {
+    event.preventDefault();
+    closeSidebar();
+    const requestedView = link.dataset.viewLink;
+    console.log("Switching to view:", requestedView);
+    if (state.analysis && ["overview", "packets", "flows", "protocols", "security", "about"].includes(requestedView)) {
+      setView(requestedView, true);
+      if (requestedView === "security") {
+        try {
+          await loadSecurity(state.analysisId, true);
+        } catch (error) {
+          console.error("Unable to open Security & AI view:", error);
+          showSecurityFallback(error.message || "Security insights could not be loaded.");
+        }
+      }
+    }
+  }));
   window.addEventListener("hashchange", () => {
     const requestedView = window.location.hash.slice(1);
-    if (state.analysis && ["overview", "packets", "flows", "protocols", "about"].includes(requestedView)) setView(requestedView, false);
+    if (state.analysis && ["overview", "packets", "flows", "protocols", "security", "about"].includes(requestedView)) {
+      console.log("Switching to view:", requestedView);
+      setView(requestedView, false);
+      if (requestedView === "security") loadSecurity(state.analysisId);
+    }
   });
   $("#menu-toggle").addEventListener("click", () => {
     const open = $("#sidebar").classList.toggle("open");
@@ -419,8 +518,13 @@ function closeSidebar() {
 }
 
 function setView(view, updateHash = true) {
+  console.log("Switching to view:", view);
   state.view = view;
-  $$(".view").forEach((section) => { section.hidden = section.id !== `view-${view}`; });
+  $$(".view").forEach((section) => {
+    const active = section.id === `view-${view}`;
+    section.hidden = !active;
+    section.classList.toggle("active", active);
+  });
   $$('[data-view-link]').forEach((link) => {
     const active = link.dataset.viewLink === view;
     link.classList.toggle("active", active);

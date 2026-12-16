@@ -12,6 +12,8 @@ Upload a classic Ethernet PCAP to inspect packet metadata, directional flows, pr
 - Overview metrics, protocol distribution, traffic timeline, and endpoint/port rankings.
 - Searchable, filterable, sortable, paginated packet explorer with packet detail view.
 - Directional flow table and protocol category breakdown.
+- Capture-local unsupervised flow anomaly detection with IsolationForest and clearly labeled heuristic threat indicators.
+- Security & AI dashboard with risk assessment, cleartext/port scan/high-volume alerts, and anomalous flow details.
 - Same-origin static frontend, API, and analyzer in one service.
 
 ## Screenshots
@@ -35,6 +37,8 @@ Structured Analysis Results
 ```
 
 FastAPI serves the static UI and invokes the analyzer with a unique temporary capture path. The existing CLI engine and its blocking behavior are separate from this read-only web adapter.
+
+After packet parsing, FastAPI derives directional flow counts, byte totals, and durations from the returned packet records. `backend/app/ml.py` extracts six numeric features and fits a capture-local scikit-learn IsolationForest when at least four flows are available. Smaller captures receive baseline heuristic scoring with a response note. Rule-based port scan, high-volume, cleartext, and legacy-port indicators are explicitly heuristic and do not establish malicious intent. Scores are normalized against the current capture; they are not calibrated probabilities.
 
 ## Tech Stack
 
@@ -96,6 +100,7 @@ Set `DPI_ANALYZER` to the platform-specific executable path for the real C++ int
 | POST | `/api/analyses` | Upload a multipart PCAP (`file`) |
 | GET | `/api/analyses/{id}` | Summary, flows, and chart data |
 | GET | `/api/analyses/{id}/packets` | Paginated packet rows and filters |
+| GET | `/api/analyses/{id}/security` | Capture risk score, anomalous flows, heuristic threat indicators, and model metadata |
 | GET | `/analysis/{id}` | Analysis dashboard deep link |
 
 Interactive API documentation is available at `/docs`.
@@ -117,6 +122,7 @@ test_dpi.pcap      Sample capture used for integration verification
 - **TCP stream reassembly is not implemented**; TLS SNI and other payload-derived fields require their relevant data in one packet.
 - VLAN-tagged traffic and non-Ethernet link types are not supported by the current parser.
 - Results are held in process memory and expire on restart or cache eviction.
+- IsolationForest scores are relative to one capture, and heuristic indicators can produce false positives; this layer is triage support rather than a calibrated threat classifier.
 
 ## Security Considerations
 
