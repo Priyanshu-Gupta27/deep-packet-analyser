@@ -16,6 +16,18 @@ PCAP = struct.pack('<IHHIIII', 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
 def test_health():
     assert client.get('/api/health').json() == {'status': 'ok'}
 
+def test_demo_analysis_uses_bundled_capture():
+    response = client.post('/api/analyses/demo')
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body['analysis_id'] == body['id']
+    assert body['filename'] == 'test_dpi.pcap'
+    assert body['summary']['filename'] == 'test_dpi.pcap'
+    result = client.get(f"/api/analyses/{body['id']}").json()
+    assert result['summary']['total_packets'] == 77
+    assert len(result['flows']) == 43
+    assert len(result['summary']['protocols']) == 16
+
 def test_rejects_extension():
     response = client.post('/api/analyses', files={'file': ('bad.pcapng', PCAP)})
     assert response.status_code == 400

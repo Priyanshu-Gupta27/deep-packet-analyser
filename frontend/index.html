@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b1118">
   <meta name="description" content="Analyze PCAP network captures with the Deep Packet Analyzer.">
   <title>Deep Packet Analyzer</title>
-  <link rel="stylesheet" href="/static/style.css?v=geo-cards-v1">
+  <link rel="stylesheet" href="/static/style.css?v=demo-card-v2">
 </head>
 <body>
   <section id="upload-screen" class="upload-screen">
@@ -46,6 +46,15 @@
         <button id="analyze-button" class="button button-primary analyze-button" type="submit" disabled>Analyze capture <span aria-hidden="true">→</span></button>
         <div id="upload-state" class="upload-state" role="status" aria-live="polite" hidden></div>
       </form>
+      <div class="demo-separator"><span>or explore without uploading</span></div>
+      <button type="button" id="btn-load-demo" class="btn-demo-card">
+        <div class="demo-icon" aria-hidden="true">⚡</div>
+        <div class="demo-content">
+          <span class="demo-title">Explore Sample Capture <span class="demo-badge">Instant Demo</span></span>
+          <span class="demo-subtitle">Preloaded test_dpi.pcap &bull; 77 packets &bull; 43 flows &bull; 16 protocols</span>
+        </div>
+        <div class="demo-arrow" aria-hidden="true">&rarr;</div>
+      </button>
       <div class="capability-row" aria-label="Analyzer capabilities">
         <div><span class="capability-dot"></span> Real C++ packet analysis</div>
         <div><span class="capability-dot"></span> Protocol identification</div>
@@ -201,6 +210,6 @@
     </div>
   </div>
   <article id="audit-print-document" class="audit-print-document" hidden aria-label="Executive security audit report"></article>
-  <script src="/static/app.js?v=ai-copilot-v1" defer></script>
+  <script src="/static/app.js?v=demo-card-v2" defer></script>
 </body>
 </html>

@@ -138,6 +138,24 @@ function setupUpload() {
     if (file) showSelectedFile(file);
   });
   $("#upload-form").addEventListener("submit", submitUpload);
+  $("#btn-load-demo").addEventListener("click", loadDemo);
+}
+
+async function loadDemo() {
+  const button = $("#btn-load-demo");
+  button.disabled = true;
+  button.querySelector(".demo-title").textContent = "⚡ Loading demo capture...";
+  $("#upload-state").hidden = true;
+  try {
+    const result = await apiPost("/api/analyses/demo", {});
+    const analysisId = result.id || result.analysis_id;
+    if (!analysisId) throw new Error("The demo analysis returned no analysis ID.");
+    window.location.assign(`/analysis/${encodeURIComponent(analysisId)}#overview`);
+  } catch (error) {
+    setUploadState(error.message || "The sample capture could not be analyzed. Please try again.", { error: true });
+    button.disabled = false;
+    button.querySelector(".demo-title").innerHTML = 'Explore Sample Capture <span class="demo-badge">Instant Demo</span>';
+  }
 }
 
 function submitUpload(event) {

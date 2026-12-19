@@ -1,6 +1,7 @@
 from collections import Counter, defaultdict
 from pathlib import Path
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -8,8 +9,9 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse
+from starlette.datastructures import Headers
+from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 from app.ml import analyze_security
 from app.geoip import enrich_ip
@@ -17,6 +19,7 @@ from app.dns_inspector import analyze_dns
 from app.ai_copilot import generate_summary, answer_question
 
 app = FastAPI(title="Deep Packet Analyzer API", version="1.0.0")
+logger = logging.getLogger(__name__)
 MAX_UPLOAD = int(os.getenv("MAX_UPLOAD_SIZE", os.getenv("MAX_UPLOAD_BYTES", str(200 * 1024 * 1024))))
 MAX_ANALYSES = int(os.getenv("MAX_ANALYSES", "8"))
 ANALYZER_TIMEOUT = float(os.getenv("ANALYZER_TIMEOUT", "180"))
@@ -92,6 +95,28 @@ async def upload_capture(file: UploadFile = File(...)):
     while len(ANALYSES) > MAX_ANALYSES:
         ANALYSES.pop(next(iter(ANALYSES)))
     return {"analysis_id": analysis_id, "summary": result["summary"]}
+
+
+@app.post("/api/analyses/demo", status_code=201)
+async def demo_analysis():
+    possible_paths = [
+        Path(__file__).resolve().parent.parent.parent / "test_dpi.pcap",
+        Path.cwd() / "test_dpi.pcap",
+        Path.cwd().parent / "test_dpi.pcap",
+    ]
+    try:
+        fixture = next((path for path in possible_paths if path.is_file()), None)
+        if fixture is None:
+            raise HTTPException(404, "The bundled sample capture test_dpi.pcap is missing from this installation.")
+        with fixture.open("rb") as capture:
+            result = await upload_capture(UploadFile(filename="test_dpi.pcap", file=capture, headers=Headers()))
+        return {**result, "id": result["analysis_id"], "filename": "test_dpi.pcap"}
+    except HTTPException as exc:
+        logger.error("Demo capture analysis failed: %s", exc.detail)
+        raise
+    except Exception as exc:
+        logger.exception("Unexpected error while analyzing bundled demo capture")
+        raise HTTPException(500, "The sample capture could not be analyzed. Please try again later.") from exc
 
 
 def _summarize(name, packets):
