@@ -299,7 +299,11 @@ def analysis_page(analysis_id: str):
     _get(analysis_id)
     return FileResponse(WEB / "index.html")
 
-app.mount("/static", StaticFiles(directory=WEB), name="static")
+# Naya Code (Safe Tarika):
+import os # agar upar import nahi hai to
+
+if os.path.exists(WEB):
+    app.mount("/static", StaticFiles(directory=WEB), name="static")
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 

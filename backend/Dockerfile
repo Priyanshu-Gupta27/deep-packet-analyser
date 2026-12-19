@@ -13,15 +13,16 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Saara code copy karo (app folder bhi copy ho jayega)
+# Saara code copy karo
 COPY . .
+
+# Crash rokne ke liye empty folders create kar do
+RUN mkdir -p /frontend /app/frontend /app/static
 
 # Agar C++ code compile karna ho
 RUN if [ -d "engine" ] && ls engine/*.cpp 1> /dev/null 2>&1; then g++ -O3 engine/*.cpp -o dpi_engine -lpcap; fi
 
-# Render PORT pass karta hai
 ENV PORT=8000
 EXPOSE 8000
 
-# ⚠️ Yaha dhyan do: app.main:app kiya hai kyunki main.py 'app' folder me hai
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
