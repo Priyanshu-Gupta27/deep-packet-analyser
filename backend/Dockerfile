@@ -1,6 +1,6 @@
 FROM python:3.10-slim
 
-# C++ engine aur packet analysis ke system packages
+# C++ engine aur dependencies
 RUN apt-get update && apt-get install -y \
     build-essential \
     g++ \
@@ -9,20 +9,19 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-# Requirements pehle install karo (caching fast hogi)
+# Requirements install karo
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Saara backend code copy karo
+# Saara code copy karo (app folder bhi copy ho jayega)
 COPY . .
 
-# Agar tumhara C++ engine compile hona hai (agar koi .cpp file hai to)
-# Agar pre-compiled binary hai to ye line skip ho jayegi
+# Agar C++ code compile karna ho
 RUN if [ -d "engine" ] && ls engine/*.cpp 1> /dev/null 2>&1; then g++ -O3 engine/*.cpp -o dpi_engine -lpcap; fi
 
-# Render PORT environment variable automatically pass karta hai
+# Render PORT pass karta hai
 ENV PORT=8000
 EXPOSE 8000
 
-# App start command (agar main file ka naam app.py hai to main:app ko app:app kar dena)
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT}"]
+# ⚠️ Yaha dhyan do: app.main:app kiya hai kyunki main.py 'app' folder me hai
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
