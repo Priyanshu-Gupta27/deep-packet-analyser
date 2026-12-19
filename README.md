@@ -76,7 +76,7 @@ cd backend
 ..\.venv\Scripts\python.exe -m app.run
 ```
 
-Open `http://127.0.0.1:8000`. The server reads `HOST` (default `0.0.0.0`) and `PORT` (default `8000`). Upload `test_dpi.pcap` to explore the sample capture.
+Open `https://dpa-backend.onrender.com/`. The server reads `HOST` (default `0.0.0.0`) and `PORT` (default `8000`). Upload `test_dpi.pcap` to explore the sample capture.
 
 ## Docker
 
