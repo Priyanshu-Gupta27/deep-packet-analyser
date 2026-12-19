@@ -307,7 +307,7 @@ if os.path.exists(WEB):
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="Deep Packet Analyzer API")
+
 
 # Ye line sabse zaroori hai Vercel se connect karne ke liye
 app.add_middleware(
