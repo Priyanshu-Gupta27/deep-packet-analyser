@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir -r backend/requirements.txt
 COPY --from=builder /src/build/dpi_web_analyzer ./build/dpi_web_analyzer
 COPY backend ./backend
 COPY frontend ./frontend
+COPY test_dpi.pcap ./test_dpi.pcap
 WORKDIR /app/backend
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.getenv('PORT','8000')+'/api/health', timeout=2)"

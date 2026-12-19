@@ -300,3 +300,20 @@ def analysis_page(analysis_id: str):
     return FileResponse(WEB / "index.html")
 
 app.mount("/static", StaticFiles(directory=WEB), name="static")
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+app = FastAPI(title="Deep Packet Analyzer API")
+
+# Ye line sabse zaroori hai Vercel se connect karne ke liye
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Sabhi frontend origins allow karega
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+@app.get("/")
+def read_root():
+    return {"status": "online", "message": "DPA Backend is running"}
