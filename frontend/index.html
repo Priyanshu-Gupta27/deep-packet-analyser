@@ -2,29 +2,26 @@
 <html lang="en">
 <head>
   <script>
-  // Backend ko Render se connect karne ka automatic bypass
   const BACKEND_URL = "https://dpa-backend.onrender.com";
-  
-  // Saari fetch() API calls ko redirect karo
-  const originalFetch = window.fetch;
-  window.fetch = function(url, options) {
+
+  // 1. Fetch calls ko redirect karo (Demo etc.)
+  const origFetch = window.fetch.bind(window);
+  window.fetch = (url, opt) => {
     if (typeof url === "string" && (url.startsWith("/") || !url.startsWith("http"))) {
-      const cleanUrl = url.startsWith("/") ? url : "/" + url;
-      url = BACKEND_URL + cleanUrl;
+      url = BACKEND_URL + (url.startsWith("/") ? url : "/" + url);
     }
-    return originalFetch(url, options);
+    return origFetch(url, opt);
   };
 
-  // Agar WebSocket use ho raha ho to usko bhi redirect karo
-  const OriginalWebSocket = window.WebSocket;
-  window.WebSocket = function(url, protocols) {
-    if (typeof url === "string" && !url.startsWith("wss://") && !url.startsWith("ws://")) {
-      const cleanUrl = url.startsWith("/") ? url : "/" + url;
-      url = "wss://dpa-backend.onrender.com" + cleanUrl;
+  // 2. Upload calls (XMLHttpRequest) ko redirect karo (File Upload ke liye)
+  const origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+    if (typeof url === "string" && (url.startsWith("/") || !url.startsWith("http"))) {
+      url = BACKEND_URL + (url.startsWith("/") ? url : "/" + url);
     }
-    return new OriginalWebSocket(url, protocols);
+    return origOpen.call(this, method, url, ...rest);
   };
- </script>
+</script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b1118">
