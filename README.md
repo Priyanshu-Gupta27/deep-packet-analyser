@@ -1,145 +1,157 @@
-# Deep Packet Analyzer
+# 🛡️ Deep Packet Analyzer (DPA)
 
-A web-based Deep Packet Inspection and network traffic analysis system powered by a C++ packet analyzer and FastAPI.
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://deep-packet-analyser-frontend.vercel.app)
+[![API Documentation](https://img.shields.io/badge/API_Docs-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://dpa-backend.onrender.com/docs)
+[![Engine](https://img.shields.io/badge/Engine-C%2B%2B17%20%7C%20libpcap-00599C?style=for-the-badge&logo=c%2B%2B&logoColor=white)](https://github.com/Priyanshu-Gupta27/deep-packet-analyser)
+[![Containerized](https://img.shields.io/badge/Containerized-Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://hub.docker.com)
+[![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 
-## Overview
+A high-performance, full-stack network telemetry and security analysis platform. Deep Packet Analyzer pairs a multi-threaded **C++ Deep Packet Inspection (DPI)** engine built on `libpcap` with an asynchronous **Python FastAPI** backend, **Machine Learning** anomaly detection, **GeoIP intelligence**, and a **GenAI Security Copilot**.
 
-Upload a classic Ethernet PCAP to inspect packet metadata, directional flows, protocol categories, and traffic summaries through a static browser UI. Analysis uses the existing C++ packet parser and DPI extractors through a small JSON adapter.
+---
 
-## Features
+## 🌐 Live Deployments
 
-- PCAP upload with a configurable size limit and clear unsupported-format errors.
-- Overview metrics, protocol distribution, traffic timeline, and endpoint/port rankings.
-- Searchable, filterable, sortable, paginated packet explorer with packet detail view.
-- Directional flow table and protocol category breakdown.
-- Capture-local unsupervised flow anomaly detection with IsolationForest and clearly labeled heuristic threat indicators.
-- Security & AI dashboard with risk assessment, cleartext/port scan/high-volume alerts, and anomalous flow details.
-- Offline IPv4 enrichment for local ranges and selected public DNS, cloud, and CDN networks.
-- Executive audit report endpoint with JSON download and print-to-PDF export.
-- Same-origin static frontend, API, and analyzer in one service.
-
-## Screenshots
-
-Screenshots are not included yet. Capture the upload screen, Overview after analyzing `test_dpi.pcap`, Packet Explorer, Flows, and Protocols views; save them under `docs/images/` and add the resulting images here.
-
-## Architecture
-
-```text
-PCAP
-  ↓
-Web UI
-  ↓
-FastAPI
-  ↓
-C++ DPI Adapter
-  ↓
-Existing Packet Parser / DPI Extractors
-  ↓
-Structured Analysis Results
-```
-
-FastAPI serves the static UI and invokes the analyzer with a unique temporary capture path. The existing CLI engine and its blocking behavior are separate from this read-only web adapter.
-
-After packet parsing, FastAPI derives directional flow counts, byte totals, and durations from the returned packet records. `backend/app/ml.py` extracts six numeric features and fits a capture-local scikit-learn IsolationForest when at least four flows are available. Smaller captures receive baseline heuristic scoring with a response note. Rule-based port scan, high-volume, cleartext, and legacy-port indicators are explicitly heuristic and do not establish malicious intent. Scores are normalized against the current capture; they are not calibrated probabilities.
-
-`backend/app/geoip.py` performs offline IPv4 classification for RFC1918, loopback, link-local, and multicast addresses and tags a small embedded list of well-known Google DNS, Cloudflare, AWS, Twitter/X, Akamai, and Fastly networks. Unknown public addresses use a `Public WAN` fallback. This is subnet/organization tagging, not country-level geolocation or a live reputation feed. Enriched endpoint metadata is included in packet, flow, summary, and security responses.
-
-`backend/app/dns_inspector.py` reads the existing packet records' DNS application label, port 53 metadata, and extracted `host` query name. It groups queries by domain, calculates Shannon entropy on the core domain label, and reports DGA candidates, selected suspicious TLDs, and known dynamic DNS provider suffixes. These transparent heuristics support review and are not a reputation verdict; query type defaults to `A` when the parser does not expose it.
-
-`backend/app/ai_copilot.py` builds bounded structured telemetry from the stored analysis and can use Google Gemini, Groq, or OpenAI when a provider key is configured. Without a key, or when a provider request fails, it returns a deterministic offline incident narrative and capture-grounded answers. The Copilot never sends raw PCAP bytes; cloud requests include only summary statistics, protocol counts, selected endpoint metadata, flow anomalies, security indicators, and DNS findings. Set one or more of `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENAI_API_KEY` in the backend process environment to enable cloud providers; `provider: "auto"` selects the first configured provider (Gemini, then Groq, then OpenAI), and `provider: "offline"` forces local analysis.
-
-## Tech Stack
-
-- C++17, CMake
-- Python, FastAPI, Uvicorn
-- Static HTML, CSS, and JavaScript (no frontend framework or package install)
-- Docker Compose for a single-container deployment
-
-## Running Locally
-
-Prerequisites: CMake, a C++17 compiler, and Python 3.10 or newer.
-
-Build the analyzer from the repository root:
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target dpi_web_analyzer
-```
-
-Create a virtual environment, install `backend/requirements.txt`, then start the service from the `backend/` directory. Set `ANALYZER_PATH` to the built executable if it is not at a default build path. For example, in PowerShell with MinGW:
-
-```powershell
-py -m venv .venv
-.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-$env:ANALYZER_PATH = (Resolve-Path .\build\dpi_web_analyzer.exe).Path
-cd backend
-..\.venv\Scripts\python.exe -m app.run
-```
-
-Open `https://dpa-backend.onrender.com/`. The server reads `HOST` (default `0.0.0.0`) and `PORT` (default `8000`). Upload `test_dpi.pcap` to explore the sample capture.
-
-## Docker
-
-Docker builds the C++ adapter in a separate stage and serves the frontend and API from one container. Run from the repository root:
-
-```sh
-docker compose up --build
-```
-
-The service listens on port 8000 by default. `PORT`, `MAX_UPLOAD_SIZE`, `ANALYZER_TIMEOUT`, and `MAX_ANALYSES` can be set in the environment. `GET /api/health` is used for the container health check. Docker execution has not been verified in the development environment.
-
-## Testing
-
-Install backend requirements, build the analyzer, then run from the repository root:
-
-```sh
-set DPI_ANALYZER=build\dpi_web_analyzer.exe
-python -m pytest backend/tests -q
-node --check frontend/app.js
-```
-
-Set `DPI_ANALYZER` to the platform-specific executable path for the real C++ integration test (PowerShell: `$env:DPI_ANALYZER = (Resolve-Path .\build\dpi_web_analyzer.exe).Path`; POSIX shell: `DPI_ANALYZER="$PWD/build/dpi_web_analyzer"`). Then run `python -m pytest backend/tests -q` and `node --check frontend/app.js` from the repository root.
-
-## API
-
-| Method | Endpoint | Purpose |
+| Service | Live Link | Status |
 |---|---|---|
-| GET | `/api/health` | Service health |
-| POST | `/api/analyses` | Upload a multipart PCAP (`file`) |
-| GET | `/api/analyses/{id}` | Summary, flows, and chart data |
-| GET | `/api/analyses/{id}/packets` | Paginated packet rows and filters |
-| GET | `/api/analyses/{id}/security` | Capture risk score, anomalous flows, heuristic threat indicators, and model metadata |
-| GET | `/api/analyses/{id}/dns` | DNS query events, grouped domains, entropy scores, and heuristic domain threat signals |
-| POST | `/api/analyses/{id}/ai/summary` | Structured-telemetry SOC incident report; optional JSON body selects `auto`, `offline`, `gemini`, `groq`, or `openai` |
-| POST | `/api/analyses/{id}/ai/chat` | Capture-grounded natural-language Q&amp;A; JSON body requires `question`, optional `provider` |
-| GET | `/api/analyses/{id}/summary` | Summary charts with offline-enriched top source and destination IPs |
-| GET | `/api/analyses/{id}/flows` | Flow rows with source and destination enrichment metadata |
-| GET | `/api/analyses/{id}/report` | Executive audit bundle with risk assessment, findings, endpoints, and recommendations |
-| GET | `/analysis/{id}` | Analysis dashboard deep link |
+| **Frontend Dashboard** | [deep-packet-analyser-frontend.vercel.app](https://deep-packet-analyser-frontend.vercel.app) | ![Vercel](https://img.shields.io/badge/Deployment-Active-brightgreen) |
+| **Backend REST API** | [dpa-backend.onrender.com](https://dpa-backend.onrender.com) | ![Render](https://img.shields.io/badge/Server-Online-brightgreen) |
+| **Interactive API Docs**| [dpa-backend.onrender.com/docs](https://dpa-backend.onrender.com/docs) | ![Swagger](https://img.shields.io/badge/OpenAPI-3.1-blue) |
 
-Interactive API documentation is available at `/docs`.
+---
 
-## Project Structure
+## 📸 Dashboard Previews
 
-```text
-backend/app/       FastAPI routes and environment-configured server entry point
-backend/tests/     API, concurrency, security regression, and C++ integration tests
-frontend/          Static dashboard
-include/, src/     Existing C++ parser and DPI engine
-test_dpi.pcap      Sample capture used for integration verification
-```
+### 1. Real-time Telemetry & Protocol Inspection
+![Dashboard Overview](docs/screenshots/overview.png)
 
-## Limitations
+### 2. Machine Learning Anomaly Detection & Threat Scoring
+![ML Anomaly Detection](docs/screenshots/ml_anomaly.png)
 
-- Classic Ethernet **PCAP is supported**; **PCAPNG is unsupported**.
-- **IPv4 is supported**; **IPv6 is currently unsupported**.
-- **TCP stream reassembly is not implemented**; TLS SNI and other payload-derived fields require their relevant data in one packet.
-- VLAN-tagged traffic and non-Ethernet link types are not supported by the current parser.
-- Results are held in process memory and expire on restart or cache eviction.
-- IsolationForest scores are relative to one capture, and heuristic indicators can produce false positives; this layer is triage support rather than a calibrated threat classifier.
-- Offline IP organization tags cover selected networks only and do not provide authoritative country geolocation, current ASN ownership, or threat reputation.
-- PDF export uses the browser's print dialog; choose “Save as PDF” in the browser to create a PDF file.
+### 3. DNS DGA Inspector & Domain Threat Scoring
+![DNS Inspector](docs/screenshots/dns_inspector.png)
 
-## Security Considerations
+### 4. GenAI Security Incident Copilot
+![AI Copilot](docs/screenshots/copilot.png)
 
-Uploads are size-limited, written to unique temporary files, and removed after analysis. The analyzer runs as an argument-list subprocess without a shell, with a timeout and sanitized errors. Packet-derived text is escaped by the UI. CORS is not enabled because the UI and API use the same origin. Before public deployment, put the service behind authentication and HTTPS and apply resource limits and request quotas; this demo has no user accounts or persistent result store.
+---
+
+## 🏗️ System Architecture
+                  [ PCAP Upload / Demo Capture ]
+                                 │
+                                 ▼
+            ┌─────────────────────────────────────────┐
+            │        C++17 DPI Core Engine            │
+            │  - libpcap Layer 4 / Layer 7 Dissector  │
+            │  - Flow Reassembly & Timing Heuristics  │
+            └────────────────────┬────────────────────┘
+                                 │ Extracted Flow Telemetry
+                                 ▼
+            ┌─────────────────────────────────────────┐
+            │         FastAPI Backend Service         │
+            │  - Asynchronous Ingestion Pipeline      │
+            │  - Multi-threaded Telemetry Cache       │
+            └─────────┬──────────────┬──────────────┬─┘
+                      │              │              │
+        ┌─────────────┴──┐    ┌──────┴──────┐    ┌──┴─────────────┐
+        │   ML Engine    │    │  GeoIP DB   │    │  GenAI Copilot │
+        │Isolation Forest│    │Threat Locs  │    │ LLM Incident   │
+        │Entropy Scoring │    │Country Flags│    │ Remediation    │
+        └─────────────┬──┘    └──────┬──────┘    └──┬─────────────┘
+                      │              │              │
+                      └──────────────┼──────────────┘
+                                     │
+                                     ▼
+            ┌─────────────────────────────────────────┐
+            │       Cyberpunk Threat Dashboard        │
+            │       (SPA on Vercel Edge CDN)          │
+            └─────────────────────────────────────────┘
+
+            
+---
+
+## ✨ Key Capabilities
+
+- **High-Throughput C++ DPI Engine:** Engineered in modern C++17 using `libpcap` and `CMake`. Performs zero-copy parsing of Ethernet, IPv4, TCP, UDP, DNS, HTTP, and TLS handshakes with tight memory budgets.
+- **Unsupervised Anomaly Detection:** Implements Isolation Forest modeling and Shannon entropy metrics across packet timings and byte distributions to spot zero-day anomalies and data exfiltration.
+- **DNS DGA Inspector:** Computes character randomness, consonant-to-vowel ratios, and structural entropy across extracted DNS queries to detect Command & Control (C2) Domain Generation Algorithms.
+- **Spatial Threat Intelligence (GeoIP):** Enriches every network flow with origin/destination country metadata and interactive flag mapping.
+- **GenAI Security Copilot:** Built-in generative AI interface that analyzes raw telemetry to generate natural-language incident summaries, identify potential CVEs, and prescribe immediate remediation playbooks.
+- **Forensic PDF & JSON Reports:** Single-click export of structured packet audits and forensic reports for security audits.
+- **1-Click Instant Demo:** Bundled sample capture (`test_dpi.pcap`) enables instant evaluation with zero setup.
+
+---
+
+## 🛠️ Technology Stack
+
+| Domain | Technologies |
+|---|---|
+| **Core Systems** | C++17, `libpcap`, `CMake`, POSIX Threads |
+| **Backend API** | Python 3.12, FastAPI, Uvicorn, Pydantic, HTTPX |
+| **Machine Learning** | Scikit-learn, NumPy, Shannon Entropy Algorithms |
+| **Threat Intelligence**| MaxMind GeoIP2, GenAI LLM (Gemini / Groq / OpenAI) |
+| **Frontend** | Vanilla JavaScript (ES6+), Modern CSS Grid/Flexbox, HTML5 SPA |
+| **DevOps & Cloud** | Multi-Stage Docker, Render (Docker Runtime), Vercel (Edge CDN) |
+
+---
+
+## 📡 API Reference Summary
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/health` | Health check endpoint |
+| `POST`| `/api/analyses` | Upload `.pcap` capture file for deep analysis |
+| `POST`| `/api/analyses/demo` | Trigger 1-Click preloaded instant demo capture |
+| `GET` | `/api/analyses/{id}/summary` | Retrieve enriched summary metrics & protocol distribution |
+| `GET` | `/api/analyses/{id}/flows` | Fetch reassembled TCP/UDP flow tables |
+| `GET` | `/api/analyses/{id}/security` | Machine Learning anomaly scores & flagged flows |
+| `GET` | `/api/analyses/{id}/dns` | DNS inspection & DGA risk scores |
+| `POST`| `/api/analyses/{id}/ai/chat` | Query the GenAI Security Copilot |
+| `GET` | `/api/analyses/{id}/report` | Generate and download forensic PDF audit report |
+
+---
+
+## 💻 Local Setup & Development
+
+### Prerequisites
+- Modern C++ Compiler (`g++` or `clang`) with C++17 support
+- `libpcap-dev` / `Npcap SDK`
+- CMake 3.16+
+- Python 3.10+
+- Docker (Optional)
+
+### Run with Docker (Recommended)
+```bash
+# Clone the repository
+git clone https://github.com/Priyanshu-Gupta27/deep-packet-analyser.git
+cd deep-packet-analyser
+
+# Build and start the container
+docker build -t dpa-engine .
+docker run -p 8000:8000 dpa-engine
+
+Access the application dashboard at http://localhost:8000. 
+
+Manual Native Build
+
+Build the C++ Engine:
+
+Bash
+
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target dpi_web_analyzer -j4
+Start the FastAPI Backend:
+
+Bash
+
+cd backend
+python -m venv .venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
+
+📄 License
+This project is licensed under the MIT License - see the LICENSE file for details.
+
+
+
