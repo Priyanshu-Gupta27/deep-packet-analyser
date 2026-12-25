@@ -23,18 +23,19 @@ A high-performance, full-stack network telemetry and security analysis platform.
 
 ## 📸 Dashboard Previews
 
+## 📸 Dashboard Previews
+
 ### 1. Real-time Telemetry & Protocol Inspection
-<img width="1881" height="1010" alt="overview png" src="https://github.com/user-attachments/assets/65b169f2-bbe5-4faa-897c-6158186c537a" 
+![Dashboard Overview](https://github.com/user-attachments/assets/65b169f2-bbe5-4faa-897c-6158186c537a)
 
 ### 2. Machine Learning Anomaly Detection & Threat Scoring
-<img width="1885" height="1001" alt="ml_anomaly png" src="https://github.com/user-attachments/assets/d49c64e1-8988-491e-82d5-ff0848976cc7" 
+![ML Anomaly Detection](https://github.com/user-attachments/assets/d49c64e1-8988-491e-82d5-ff0848976cc7)
 
 ### 3. DNS DGA Inspector & Domain Threat Scoring
-![DNS Inspector](<img width="1881" height="962" alt="dns_inspector png" src="https://github.com/user-attachments/assets/0b16aef0-e520-4e44-9d69-0076162dc49f" />)
+![DNS Inspector](docs/screenshots/dns_inspector.png)
 
 ### 4. GenAI Security Incident Copilot
-![AI Copilot](<img width="1875" height="993" alt="copilot png" src="https://github.com/user-attachments/assets/bea66c18-8831-47af-8631-f563868ecce1" />)
-
+![AI Copilot](docs/screenshots/copilot.png)
 ---
 
 ## 🏗️ System Architecture
