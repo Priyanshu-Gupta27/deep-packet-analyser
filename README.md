@@ -32,10 +32,10 @@ A high-performance, full-stack network telemetry and security analysis platform.
 ![ML Anomaly Detection](https://github.com/user-attachments/assets/d49c64e1-8988-491e-82d5-ff0848976cc7)
 
 ### 3. DNS DGA Inspector & Domain Threat Scoring
-![DNS Inspector](docs/screenshots/dns_inspector.png)
+<img width="1881" height="962" alt="dns_inspector png" src="https://github.com/user-attachments/assets/e46d8de4-900f-4a3d-9fd9-173102512ec2" />
 
 ### 4. GenAI Security Incident Copilot
-![AI Copilot](docs/screenshots/copilot.png)
+<img width="1875" height="993" alt="copilot png" src="https://github.com/user-attachments/assets/c19a195f-db28-4233-8b51-c33326711be6" />
 ---
 
 ## 🏗️ System Architecture
